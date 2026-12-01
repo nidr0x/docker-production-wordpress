@@ -70,6 +70,7 @@ RUN set -x \
   && ln -s /usr/sbin/php-fpm85 /usr/sbin/php-fpm
 
 COPY config/nginx.conf /etc/nginx/nginx.conf
+COPY config/nginx_security_headers.conf /etc/nginx/security-headers.conf
 COPY config/fpm-pool.conf /etc/php85/php-fpm.d/zzz_custom_fpm_pool.conf
 COPY config/php.ini /etc/php85/conf.d/zzz_custom_php.ini
 COPY config/nginx_includes/* /etc/nginx/includes/
