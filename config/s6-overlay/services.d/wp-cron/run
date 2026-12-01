@@ -1,0 +1,32 @@
+#!/command/with-contenv sh
+set -u
+
+interval="${WP_CRON_INTERVAL:-60}"
+case "$interval" in
+    ''|*[!0-9]*|0)
+        interval=60
+        ;;
+esac
+
+lock_file="/tmp/wp-cron.lock"
+sleep_pid=""
+
+stop_service() {
+    if [ -n "$sleep_pid" ]; then
+        kill "$sleep_pid" 2>/dev/null || true
+    fi
+    exit 0
+}
+
+trap stop_service TERM INT QUIT
+
+while true; do
+    sleep "$interval" &
+    sleep_pid=$!
+    wait "$sleep_pid" || true
+    sleep_pid=""
+
+    if wp core is-installed --path=/usr/src/wordpress >/dev/null 2>&1; then
+        flock -n "$lock_file" wp cron event run --due-now --quiet --path=/usr/src/wordpress || true
+    fi
+done
