@@ -28,7 +28,7 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: wordpress
   USER: nidr0x
-  TRIVY_VERSION: v0.69.3
+  TRIVY_VERSION: v0.77.0
 
 jobs:
   validate:
