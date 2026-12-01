@@ -176,10 +176,20 @@ for attempt in $(seq 1 20); do
 done
 
 app_logs="$(docker logs "$app_container" 2>&1)"
-if grep -Eq 'crond:|Permission denied|the "user" directive makes sense only' <<<"$app_logs"; then
-    echo "Unexpected cron, nginx, or permission errors in container logs" >&2
+if grep -Eq 'crond:|Permission denied|the "user" directive makes sense only|directive is ignored when FPM is not running as root' <<<"$app_logs"; then
+    echo "Unexpected cron, nginx, php-fpm, or permission errors in container logs" >&2
     exit 1
 fi
+
+docker exec "$app_container" php-fpm -t >/dev/null 2>&1
+docker exec "$app_container" php-fpm -t >/dev/null 2>&1
+fpm_ini="$(docker exec "$app_container" php-fpm -i)"
+grep -q '^cgi\.fix_pathinfo => Off => Off$' <<<"$fpm_ini"
+grep -q '^expose_php => Off => Off$' <<<"$fpm_ini"
+grep -q '^display_errors => Off => Off$' <<<"$fpm_ini"
+grep -q '^max_execution_time => 60 => 60$' <<<"$fpm_ini"
+grep -q '^session\.cookie_httponly => On => On$' <<<"$fpm_ini"
+grep -q '^session\.use_strict_mode => On => On$' <<<"$fpm_ini"
 
 docker exec "$app_container" wp theme install twentytwentyfive \
     --path=/usr/src/wordpress \

@@ -12,8 +12,10 @@ RUN curl -sfo /tmp/wp -L https://github.com/wp-cli/wp-cli/releases/download/v${W
 
 FROM public.ecr.aws/docker/library/alpine:3.24 AS runtime
 
-LABEL Maintainer="Carlos R <nidr0x@gmail.com>" \
-  Description="Slim WordPress image using Alpine Linux"
+LABEL org.opencontainers.image.authors="Carlos R <nidr0x@gmail.com>" \
+  org.opencontainers.image.description="Slim rootless WordPress image using Alpine Linux" \
+  org.opencontainers.image.source="https://github.com/nidr0x/docker-production-wordpress" \
+  org.opencontainers.image.licenses="MIT"
 
 ARG UID=82
 ARG GID=82
@@ -53,7 +55,6 @@ RUN { \
   echo 'opcache.validate_timestamps=0'; \
   echo 'opcache.revalidate_freq=0'; \
   echo 'opcache.save_comments=1'; \
-  echo 'opcache.fast_shutdown=1'; \
   } > /etc/php85/conf.d/opcache-recommended.ini
 
 VOLUME /var/www/wp-content
@@ -65,8 +66,6 @@ RUN set -x \
   && chown -R $UID:$GID /usr/src/wordpress \
   && chmod 1777 /run \
   && rm -f /etc/php85/php-fpm.d/www.conf \
-  && sed -i s/';cgi.fix_pathinfo=1/cgi.fix_pathinfo=0'/g /etc/php85/php.ini \
-  && sed -i s/'expose_php = On/expose_php = Off'/g /etc/php85/php.ini \
   && ln -s /usr/sbin/php-fpm85 /usr/sbin/php-fpm
 
 COPY config/nginx.conf /etc/nginx/nginx.conf
