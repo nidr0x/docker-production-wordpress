@@ -21,7 +21,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   ACTIONLINT_VERSION: 1.7.8
@@ -66,6 +65,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
+          trivyignores: .trivyignore.yaml
           hide-progress: true
           format: table
           severity: CRITICAL,HIGH
@@ -75,22 +75,21 @@ jobs:
 
   image_validation:
     name: Validate Image (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
             platform: linux/amd64
+            runner: ubuntu-latest
           - arch: arm64
             platform: linux/arm64
+            runner: ubuntu-24.04-arm
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -121,7 +120,6 @@ jobs:
         run: scripts/smoke-wordpress-container.sh "$IMAGE_TAG"
 
       - name: Run Trivy image scan
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'validate'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE_NAME }}:validate-${{ github.sha }}-${{ matrix.arch }}
@@ -136,6 +134,9 @@ jobs:
     name: Publish Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: image_validation
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
 
     steps:
@@ -193,6 +194,9 @@ jobs:
     name: Refresh Latest and Current Release Images
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'refresh-latest'
     needs: image_validation
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     concurrency:
       group: latest-image
@@ -254,6 +258,9 @@ jobs:
     name: Publish Nightly
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'publish-nightly')
     needs: image_validation
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     concurrency:
       group: nightly-master
@@ -264,7 +271,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF_NAME}" != "master" ]]; then
+          if [[ "${GITHUB_REF}" != "refs/heads/master" ]]; then
             echo "Nightly publication is only allowed from master." >&2
             exit 1
           fi
