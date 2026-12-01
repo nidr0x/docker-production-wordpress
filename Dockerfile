@@ -86,7 +86,6 @@ RUN chmod +x /etc/cont-init.d/* \
 RUN set -x \
   && chown -R root:root /etc/nginx \
   && chown -R $UID:$GID /var/lib/nginx \
-  && printf '%s\n' '* * * * * php /usr/src/wordpress/wp-cron.php >> /dev/stdout 2>> /dev/stderr' > /etc/crontabs/www-data \
   && chmod -R a-w /etc/nginx \
   && ln -sf /dev/stderr /var/lib/nginx/logs/error.log \
   && deluser nginx \

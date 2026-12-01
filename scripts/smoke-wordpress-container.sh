@@ -49,6 +49,17 @@ for attempt in $(seq 1 90); do
     sleep 2
 done
 
+rootfs_gitkeep_dir="$tmp_dir/rootfs-gitkeep"
+rootfs_files_dir="$tmp_dir/rootfs-files"
+mkdir -p "$rootfs_gitkeep_dir" "$rootfs_files_dir"
+touch "$rootfs_gitkeep_dir/.gitkeep"
+touch "$rootfs_files_dir/.gitkeep"
+printf 'custom-rootfs\n' > "$rootfs_files_dir/smoke-custom.txt"
+printf 'hidden-rootfs\n' > "$rootfs_files_dir/.smoke-hidden"
+chmod 755 "$tmp_dir" "$rootfs_gitkeep_dir" "$rootfs_files_dir"
+chmod 644 "$rootfs_gitkeep_dir/.gitkeep" "$rootfs_files_dir/.gitkeep" \
+    "$rootfs_files_dir/smoke-custom.txt" "$rootfs_files_dir/.smoke-hidden"
+
 docker run --detach \
     --name "$app_container" \
     --network "$network" \
@@ -59,7 +70,9 @@ docker run --detach \
     --env DB_PASSWORD=smoke-wordpress-password \
     --env TABLE_PREFIX=wp_ \
     --env DISABLE_WP_CRON=true \
+    --env WP_CRON_INTERVAL=2 \
     --env WP_DEBUG=false \
+    --volume "${rootfs_gitkeep_dir}:/data:ro" \
     "$image" >/dev/null
 
 for attempt in $(seq 1 60); do
@@ -85,6 +98,7 @@ docker run --detach \
     --env TABLE_PREFIX=wp_secondary_ \
     --env DISABLE_WP_CRON=true \
     --env WP_DEBUG=false \
+    --volume "${rootfs_files_dir}:/data:ro" \
     "$image" >/dev/null
 
 for attempt in $(seq 1 60); do
@@ -99,6 +113,9 @@ for attempt in $(seq 1 60); do
 
     sleep 2
 done
+
+docker exec "$app_container" sh -c 'test ! -e "/usr/src/wordpress/*" && test ! -L "/usr/src/wordpress/*" && test ! -e /usr/src/wordpress/.gitkeep && test ! -L /usr/src/wordpress/.gitkeep'
+docker exec "$secondary_app_container" sh -c 'test ! -e "/usr/src/wordpress/*" && test ! -L "/usr/src/wordpress/*" && test ! -e /usr/src/wordpress/.gitkeep && test ! -L /usr/src/wordpress/.gitkeep && test "$(readlink /usr/src/wordpress/smoke-custom.txt)" = "/data/smoke-custom.txt" && test "$(readlink /usr/src/wordpress/.smoke-hidden)" = "/data/.smoke-hidden"'
 
 docker exec "$app_container" wp core install \
     --path=/usr/src/wordpress \
@@ -139,6 +156,27 @@ for attempt in $(seq 1 60); do
 done
 
 test "$secret_hash" = "$(docker exec "$app_container" wp eval 'echo hash("sha256", wp_salt("auth"));' --path=/usr/src/wordpress)"
+
+docker exec "$app_container" wp cron event schedule smoke_test_cron_hook now --path=/usr/src/wordpress >/dev/null
+docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress | grep -qx 'smoke_test_cron_hook'
+
+for attempt in $(seq 1 20); do
+    if ! docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress | grep -qx 'smoke_test_cron_hook'; then
+        break
+    fi
+
+    if [ "$attempt" -eq 20 ]; then
+        echo "Rootless wp-cron service did not execute due cron event" >&2
+        exit 1
+    fi
+
+    sleep 1
+done
+
+if docker logs "$app_container" 2>&1 | grep -Eq 'crond:|Permission denied'; then
+    echo "Unexpected cron or permission errors in container logs" >&2
+    exit 1
+fi
 
 docker exec "$app_container" wp theme install twentytwentyfive \
     --path=/usr/src/wordpress \
