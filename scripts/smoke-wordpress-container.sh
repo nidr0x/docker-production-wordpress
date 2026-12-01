@@ -158,10 +158,12 @@ done
 test "$secret_hash" = "$(docker exec "$app_container" wp eval 'echo hash("sha256", wp_salt("auth"));' --path=/usr/src/wordpress)"
 
 docker exec "$app_container" wp cron event schedule smoke_test_cron_hook now --path=/usr/src/wordpress >/dev/null
-docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress | grep -qx 'smoke_test_cron_hook'
+cron_hooks="$(docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress)"
+grep -qx 'smoke_test_cron_hook' <<<"$cron_hooks"
 
 for attempt in $(seq 1 20); do
-    if ! docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress | grep -qx 'smoke_test_cron_hook'; then
+    cron_hooks="$(docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress)"
+    if ! grep -qx 'smoke_test_cron_hook' <<<"$cron_hooks"; then
         break
     fi
 
@@ -173,7 +175,8 @@ for attempt in $(seq 1 20); do
     sleep 1
 done
 
-if docker logs "$app_container" 2>&1 | grep -Eq 'crond:|Permission denied|the "user" directive makes sense only'; then
+app_logs="$(docker logs "$app_container" 2>&1)"
+if grep -Eq 'crond:|Permission denied|the "user" directive makes sense only' <<<"$app_logs"; then
     echo "Unexpected cron, nginx, or permission errors in container logs" >&2
     exit 1
 fi
@@ -184,7 +187,7 @@ docker exec "$app_container" wp theme install twentytwentyfive \
     --force >/dev/null 2>&1
 
 status_body="$(docker exec "$app_container" sh -c 'wget -qO- http://127.0.0.1:8080/status')"
-printf '%s\n' "$status_body" | grep -q '^pool:.*www'
+grep -q '^pool:.*www' <<<"$status_body"
 
 curl --fail --silent --show-error \
     --dump-header "$tmp_dir/first.headers" \
