@@ -28,38 +28,12 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Read WordPress version
-        run: scripts/read-wp-version.sh Dockerfile
-
-      - name: Install actionlint
-        shell: bash
-        run: |
-          set -euo pipefail
-          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSLo "/tmp/${archive}" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
-          echo "${ACTIONLINT_SHA256}  /tmp/${archive}" | sha256sum -c -
-          tar -xzf "/tmp/${archive}" -C /tmp actionlint
-          sudo install /tmp/actionlint /usr/local/bin/actionlint
-
-      - name: Lint GitHub Actions
-        run: actionlint
-
-      - name: Parse workflow YAML
-        run: |
-          ruby -e 'require "yaml"; YAML.load_file(".github/workflows/ci.yml"); YAML.load_file(".github/workflows/release.yml")'
-
-      - name: Run Trivy config scan
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - name: Validate repository workflows and config
+        uses: ./.github/actions/validate-repo
         with:
-          scan-type: config
-          trivyignores: .trivyignore.yaml
-          hide-progress: true
-          format: table
-          severity: CRITICAL,HIGH
-          exit-code: "1"
-          ignore-unfixed: true
-          version: ${{ env.TRIVY_VERSION }}
+          actionlint-version: ${{ env.ACTIONLINT_VERSION }}
+          actionlint-sha256: ${{ env.ACTIONLINT_SHA256 }}
+          trivy-version: ${{ env.TRIVY_VERSION }}
 
   image:
     name: Build And Test (${{ matrix.arch }})
