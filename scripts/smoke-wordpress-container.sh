@@ -158,10 +158,12 @@ done
 test "$secret_hash" = "$(docker exec "$app_container" wp eval 'echo hash("sha256", wp_salt("auth"));' --path=/usr/src/wordpress)"
 
 docker exec "$app_container" wp cron event schedule smoke_test_cron_hook now --path=/usr/src/wordpress >/dev/null
-docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress | grep -qx 'smoke_test_cron_hook'
+cron_hooks="$(docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress)"
+grep -qx 'smoke_test_cron_hook' <<<"$cron_hooks"
 
 for attempt in $(seq 1 20); do
-    if ! docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress | grep -qx 'smoke_test_cron_hook'; then
+    cron_hooks="$(docker exec "$app_container" wp cron event list --fields=hook --format=csv --path=/usr/src/wordpress)"
+    if ! grep -qx 'smoke_test_cron_hook' <<<"$cron_hooks"; then
         break
     fi
 
@@ -173,8 +175,9 @@ for attempt in $(seq 1 20); do
     sleep 1
 done
 
-if docker logs "$app_container" 2>&1 | grep -Eq 'crond:|Permission denied'; then
-    echo "Unexpected cron or permission errors in container logs" >&2
+app_logs="$(docker logs "$app_container" 2>&1)"
+if grep -Eq 'crond:|Permission denied|the "user" directive makes sense only' <<<"$app_logs"; then
+    echo "Unexpected cron, nginx, or permission errors in container logs" >&2
     exit 1
 fi
 
@@ -184,7 +187,7 @@ docker exec "$app_container" wp theme install twentytwentyfive \
     --force >/dev/null 2>&1
 
 status_body="$(docker exec "$app_container" sh -c 'wget -qO- http://127.0.0.1:8080/status')"
-printf '%s\n' "$status_body" | grep -q '^pool:.*www'
+grep -q '^pool:.*www' <<<"$status_body"
 
 curl --fail --silent --show-error \
     --dump-header "$tmp_dir/first.headers" \
@@ -203,6 +206,41 @@ grep -Eiq '^X-FastCGI-Cache:[[:space:]]*HIT' "$tmp_dir/second.headers"
 test -s "$tmp_dir/first.body"
 test -s "$tmp_dir/second.body"
 
+for header_file in "$tmp_dir/first.headers" "$tmp_dir/second.headers"; do
+    grep -Eiq '^X-Frame-Options:[[:space:]]*SAMEORIGIN' "$header_file"
+    grep -Eiq '^X-Content-Type-Options:[[:space:]]*nosniff' "$header_file"
+    grep -Eiq '^Referrer-Policy:[[:space:]]*strict-origin-when-cross-origin' "$header_file"
+    grep -Eiq '^Permissions-Policy:[[:space:]]*camera=\(\), geolocation=\(\), microphone=\(\)' "$header_file"
+done
+
+curl --fail --silent --show-error \
+    --dump-header "$tmp_dir/asset.headers" \
+    --output "$tmp_dir/asset.body" \
+    "http://127.0.0.1:${port}/wp-content/themes/twentytwentyfive/style.css"
+
+grep -Eiq '^HTTP/[^ ]+ 200 ' "$tmp_dir/asset.headers"
+grep -Eiq '^Cache-Control:.*public, max-age=2592000, immutable' "$tmp_dir/asset.headers"
+grep -Eiq '^X-Content-Type-Options:[[:space:]]*nosniff' "$tmp_dir/asset.headers"
+test -s "$tmp_dir/asset.body"
+
+docker exec "$app_container" wp rewrite structure '/%postname%/' \
+    --path=/usr/src/wordpress >/dev/null 2>&1
+
+curl --fail --silent --show-error \
+    --dump-header "$tmp_dir/robots.headers" \
+    --output "$tmp_dir/robots.body" \
+    "http://127.0.0.1:${port}/robots.txt"
+
+grep -Eiq '^HTTP/[^ ]+ 200 ' "$tmp_dir/robots.headers"
+grep -Eiq '^X-FastCGI-Cache:[[:space:]]*BYPASS' "$tmp_dir/robots.headers"
+grep -Eiq '^X-Content-Type-Options:[[:space:]]*nosniff' "$tmp_dir/robots.headers"
+grep -qi '^User-agent:' "$tmp_dir/robots.body"
+
+for blocked_path in /wp-cron.php /wp-config.php /readme.html /wp-content/debug.log; do
+    blocked_status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}${blocked_path}")"
+    test "$blocked_status" = "403"
+done
+
 for attempt in 1 2; do
     curl --fail --silent --show-error \
         --header 'Cookie: custom_private_session=smoke-test' \
@@ -216,7 +254,7 @@ docker run --rm \
     --network "$network" \
     --env APP_HOST="$app_container" \
     --entrypoint /bin/sh \
-    curlimages/curl:8.16.0 \
-    -c 'for client_ip in 198.51.100.10 203.0.113.10; do for attempt in $(seq 1 15); do status="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --header "CF-Connecting-IP: ${client_ip}" "http://${APP_HOST}:8080/wp-login.php")"; test "$status" != 429 || exit 1; done; done'
+    curlimages/curl:8.23.0 \
+    -c 'for client_ip in 198.51.100.10 203.0.113.10; do for attempt in $(seq 1 15); do status="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --header "CF-Connecting-IP: ${client_ip}" "http://${APP_HOST}:8080/wp-login.php")"; test "$status" != 429 || exit 1; done; done; rate_limited=0; for attempt in $(seq 1 10); do status="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --header "CF-Connecting-IP: 198.51.100.10" "http://${APP_HOST}:8080/wp-login.php")"; if [ "$status" = "429" ]; then rate_limited=1; break; fi; done; test "$rate_limited" = 1'
 
 echo "Generic WordPress container smoke tests passed"
