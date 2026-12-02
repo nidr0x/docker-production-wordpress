@@ -31,50 +31,76 @@ env:
   TRIVY_VERSION: v0.69.3
 
 jobs:
-  validate:
-    name: Manual Validate
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'validate'
+  prepare:
+    name: Prepare Release
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      publish: ${{ steps.meta.outputs.publish }}
+      channel: ${{ steps.meta.outputs.channel }}
+      extra_label: ${{ steps.meta.outputs.extra_label }}
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Read WordPress version
-        run: scripts/read-wp-version.sh Dockerfile
-
-      - name: Install actionlint
+      - name: Resolve release metadata
+        id: meta
         shell: bash
+        env:
+          INPUT_MODE: ${{ github.event.inputs.mode }}
         run: |
           set -euo pipefail
-          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSLo "/tmp/${archive}" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
-          echo "${ACTIONLINT_SHA256}  /tmp/${archive}" | sha256sum -c -
-          tar -xzf "/tmp/${archive}" -C /tmp actionlint
-          sudo install /tmp/actionlint /usr/local/bin/actionlint
+          version="$(scripts/read-wp-version.sh Dockerfile)"
+          publish="false"
+          channel="validate"
+          extra_label=""
 
-      - name: Lint GitHub Actions
-        run: actionlint
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            if [[ "${GITHUB_REF_NAME}" != "${version}" ]]; then
+              echo "Git tag ${GITHUB_REF_NAME} does not match Dockerfile WP_VERSION ${version}" >&2
+              exit 1
+            fi
+            publish="true"
+            channel="release"
+          elif [[ "${GITHUB_EVENT_NAME}" == "schedule" ]] || { [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] && [[ "${INPUT_MODE}" == "publish-nightly" ]]; }; then
+            if [[ "${GITHUB_REF}" != "refs/heads/master" ]]; then
+              echo "Nightly publication is only allowed from master." >&2
+              exit 1
+            fi
+            publish="true"
+            channel="nightly"
+            extra_label="io.wordpress.channel=nightly"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] && [[ "${INPUT_MODE}" == "refresh-latest" ]]; then
+            if [[ "${GITHUB_REF}" != "refs/heads/master" ]]; then
+              echo "Latest image refresh is only allowed from master." >&2
+              exit 1
+            fi
+            publish="true"
+            channel="refresh-latest"
+          fi
 
-      - name: Parse workflow YAML
-        run: |
-          ruby -e 'require "yaml"; YAML.load_file(".github/workflows/ci.yml"); YAML.load_file(".github/workflows/release.yml")'
+          {
+            echo "version=${version}"
+            echo "publish=${publish}"
+            echo "channel=${channel}"
+            echo "extra_label=${extra_label}"
+          } >> "${GITHUB_OUTPUT}"
 
-      - name: Run Trivy config scan
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - name: Validate repository workflows and config
+        if: steps.meta.outputs.channel == 'validate'
+        uses: ./.github/actions/validate-repo
         with:
-          scan-type: config
-          trivyignores: .trivyignore.yaml
-          hide-progress: true
-          format: table
-          severity: CRITICAL,HIGH
-          exit-code: "1"
-          ignore-unfixed: true
-          version: ${{ env.TRIVY_VERSION }}
+          actionlint-version: ${{ env.ACTIONLINT_VERSION }}
+          actionlint-sha256: ${{ env.ACTIONLINT_SHA256 }}
+          trivy-version: ${{ env.TRIVY_VERSION }}
 
-  image_validation:
-    name: Validate Image (${{ matrix.arch }})
+  build_and_validate:
+    name: Build And Validate (${{ matrix.arch }})
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -94,7 +120,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build image for smoke tests
+      - name: Build image for validation
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -102,8 +128,17 @@ jobs:
           load: true
           platforms: ${{ matrix.platform }}
           tags: ${{ env.IMAGE_NAME }}:validate-${{ github.sha }}-${{ matrix.arch }}
-          cache-from: type=gha,scope=wordpress-release-validation-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event.inputs.mode || 'default' }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=wordpress-release-validation-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event.inputs.mode || 'default' }}-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            io.wordpress.version=${{ needs.prepare.outputs.version }}
+            ${{ needs.prepare.outputs.extra_label }}
+          cache-from: |
+            type=gha,scope=wordpress-release-${{ needs.prepare.outputs.channel }}-${{ matrix.arch }}
+            type=gha,scope=wordpress-ci-push-master-${{ matrix.arch }}
+          cache-to: |
+            type=local,dest=/tmp/buildx-cache,mode=max
+            type=gha,mode=max,scope=wordpress-release-${{ needs.prepare.outputs.channel }}-${{ matrix.arch }}
           no-cache-filters: runtime
 
       - name: Verify image architecture
@@ -130,100 +165,74 @@ jobs:
           ignore-unfixed: true
           version: ${{ env.TRIVY_VERSION }}
 
-  release:
-    name: Publish Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: image_validation
-    permissions:
-      contents: read
-      packages: write
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Read WordPress version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(scripts/read-wp-version.sh Dockerfile)"
-          ref_tag="${GITHUB_REF_NAME}"
-
-          if [[ "${ref_tag}" != "${version}" ]]; then
-            echo "Git tag ${ref_tag} does not match Dockerfile WP_VERSION ${version}" >&2
-            exit 1
-          fi
-
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
       - name: Log in to container registry
+        if: needs.prepare.outputs.publish == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push release image
+      - name: Push validated image by digest
+        id: push
+        if: needs.prepare.outputs.publish == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.USER }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
-            ${{ env.REGISTRY }}/${{ env.USER }}/${{ env.IMAGE_NAME }}:latest
+          platforms: ${{ matrix.platform }}
           labels: |
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
-            io.wordpress.version=${{ steps.version.outputs.version }}
-          cache-from: type=gha,scope=wordpress-release-publish-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event.inputs.mode || 'default' }}
-          cache-to: type=gha,mode=max,scope=wordpress-release-publish-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event.inputs.mode || 'default' }}
-          no-cache-filters: runtime
+            io.wordpress.version=${{ needs.prepare.outputs.version }}
+            ${{ needs.prepare.outputs.extra_label }}
+          cache-from: type=local,src=/tmp/buildx-cache
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.USER }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           provenance: true
           sbom: true
 
-  refresh_latest:
-    name: Refresh Latest and Current Release Images
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'refresh-latest'
-    needs: image_validation
+      - name: Export image digest
+        if: needs.prepare.outputs.publish == 'true'
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "Unexpected pushed image digest: ${DIGEST}" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/digests
+          printf '%s\n' "${DIGEST}" > "/tmp/digests/${ARCH}.digest"
+
+      - name: Upload image digest
+        if: needs.prepare.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.arch }}.digest
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish Multi-Arch Manifest
+    needs: [prepare, build_and_validate]
+    if: needs.prepare.outputs.publish == 'true'
     permissions:
       contents: read
       packages: write
     runs-on: ubuntu-latest
     concurrency:
-      group: latest-image
+      group: release-${{ needs.prepare.outputs.channel }}
       cancel-in-progress: false
 
     steps:
-      - name: Enforce master branch policy
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF}" != "refs/heads/master" ]]; then
-            echo "Latest image refresh is only allowed from master." >&2
-            exit 1
-          fi
-
-      - name: Checkout repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Read WordPress version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "version=$(scripts/read-wp-version.sh Dockerfile)" >> "${GITHUB_OUTPUT}"
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Download image digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: /tmp/digests
+          merge-multiple: true
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -235,84 +244,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push latest image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.USER }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
-            ${{ env.REGISTRY }}/${{ env.USER }}/${{ env.IMAGE_NAME }}:latest
-          labels: |
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            io.wordpress.version=${{ steps.version.outputs.version }}
-          cache-from: type=gha,scope=wordpress-release-publish-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event.inputs.mode || 'default' }}
-          cache-to: type=gha,mode=max,scope=wordpress-release-publish-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event.inputs.mode || 'default' }}
-          no-cache-filters: runtime
-          provenance: true
-          sbom: true
-
-  nightly:
-    name: Publish Nightly
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'publish-nightly')
-    needs: image_validation
-    permissions:
-      contents: read
-      packages: write
-    runs-on: ubuntu-latest
-    concurrency:
-      group: nightly-master
-      cancel-in-progress: false
-
-    steps:
-      - name: Enforce nightly branch policy
+      - name: Create and inspect multi-arch manifest
         shell: bash
+        env:
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IMAGE_REPO: ${{ env.REGISTRY }}/${{ env.USER }}/${{ env.IMAGE_NAME }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF}" != "refs/heads/master" ]]; then
-            echo "Nightly publication is only allowed from master." >&2
-            exit 1
+          amd64_digest="$(tr -d '[:space:]' < /tmp/digests/amd64.digest)"
+          arm64_digest="$(tr -d '[:space:]' < /tmp/digests/arm64.digest)"
+
+          for digest in "${amd64_digest}" "${arm64_digest}"; do
+            if [[ ! "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "Invalid digest format: ${digest}" >&2
+              exit 1
+            fi
+          done
+
+          if [[ "${CHANNEL}" == "nightly" ]]; then
+            tag_args=(--tag "${IMAGE_REPO}:nightly")
+            inspect_tag="${IMAGE_REPO}:nightly"
+          else
+            tag_args=(--tag "${IMAGE_REPO}:${VERSION}" --tag "${IMAGE_REPO}:latest")
+            inspect_tag="${IMAGE_REPO}:${VERSION}"
           fi
 
-      - name: Checkout repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          docker buildx imagetools create \
+            "${tag_args[@]}" \
+            "${IMAGE_REPO}@${amd64_digest}" \
+            "${IMAGE_REPO}@${arm64_digest}"
 
-      - name: Read WordPress version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "version=$(scripts/read-wp-version.sh Dockerfile)" >> "${GITHUB_OUTPUT}"
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Log in to container registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push nightly image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ env.REGISTRY }}/${{ env.USER }}/${{ env.IMAGE_NAME }}:nightly
-          labels: |
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            io.wordpress.version=${{ steps.version.outputs.version }}
-            io.wordpress.channel=nightly
-          cache-from: type=gha,scope=wordpress-release-publish-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event.inputs.mode || 'default' }}
-          cache-to: type=gha,mode=max,scope=wordpress-release-publish-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event.inputs.mode || 'default' }}
-          no-cache-filters: runtime
-          provenance: true
-          sbom: true
+          inspect_output="$(docker buildx imagetools inspect "${inspect_tag}")"
+          printf '%s\n' "${inspect_output}"
+          grep -Eq 'Platform:[[:space:]]*linux/amd64' <<<"${inspect_output}"
+          grep -Eq 'Platform:[[:space:]]*linux/arm64' <<<"${inspect_output}"
