@@ -97,7 +97,7 @@ services:
     volumes:
       - ./wp-content:/var/www/wp-content
       - ./images:/usr/src/wordpress/images
-      - ./rootfs:/data
+      - ./rootfs:/data:ro
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=backend"

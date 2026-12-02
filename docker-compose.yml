@@ -98,7 +98,7 @@ services:
       - ./images:/usr/src/wordpress/images
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
-      - ./rootfs:/data
+      - ./rootfs:/data:ro
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=backend"

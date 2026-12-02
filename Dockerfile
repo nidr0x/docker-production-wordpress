@@ -57,13 +57,15 @@ RUN { \
   echo 'opcache.save_comments=1'; \
   } > /etc/php85/conf.d/opcache-recommended.ini
 
+RUN mkdir -p /var/www/wp-content \
+  && chown -R $UID:$GID /var/www/wp-content
+
 VOLUME /var/www/wp-content
 
 WORKDIR /usr/src
 
 RUN set -x \
-  && mkdir /usr/src/wordpress \
-  && chown -R $UID:$GID /usr/src/wordpress \
+  && mkdir -p /usr/src/wordpress \
   && chmod 1777 /run \
   && rm -f /etc/php85/php-fpm.d/www.conf \
   && ln -s /usr/sbin/php-fpm85 /usr/sbin/php-fpm
@@ -73,15 +75,11 @@ COPY config/nginx_security_headers.conf /etc/nginx/security-headers.conf
 COPY config/fpm-pool.conf /etc/php85/php-fpm.d/zzz_custom_fpm_pool.conf
 COPY config/php.ini /etc/php85/conf.d/zzz_custom_php.ini
 COPY config/nginx_includes/* /etc/nginx/includes/
-COPY config/s6-overlay/cont-init.d/ /etc/cont-init.d/
 COPY config/s6-overlay/services.d/ /etc/services.d/
 COPY wp-config.php /usr/src/wordpress
-COPY rootfs.sh /usr/local/bin/
-RUN chmod +x /usr/local/bin/rootfs.sh
-COPY --from=download --chown=${UID} /tmp/wp /usr/local/bin/wp
+COPY --from=download --chmod=0555 /tmp/wp /usr/local/bin/wp
 
-RUN chmod +x /etc/cont-init.d/* \
-  && find /etc/services.d -type f -name run -exec chmod +x {} +
+RUN find /etc/services.d -type f -name run -exec chmod +x {} +
 
 RUN set -x \
   && chown -R root:root /etc/nginx \
@@ -89,17 +87,18 @@ RUN set -x \
   && chmod -R a-w /etc/nginx \
   && ln -sf /dev/stderr /var/lib/nginx/logs/error.log \
   && deluser nginx \
-  && rm -rf /tmp/* \
-  && chmod 444 /usr/src/wordpress/wp-config.php \
   && rm -rf /var/www/localhost
-
-USER ${UID}
 
 ARG WP_VERSION=7.1.2
 ARG WP_LOCALE=en_US
 
 RUN set -x \
-  && wp core download --path=/usr/src/wordpress --version="${WP_VERSION}" --skip-content --locale="${WP_LOCALE}"
+  && wp core download --allow-root --path=/usr/src/wordpress --version="${WP_VERSION}" --skip-content --locale="${WP_LOCALE}" \
+  && chown -R root:root /usr/src/wordpress \
+  && chmod -R a-w /usr/src/wordpress \
+  && rm -rf /root/.wp-cli /tmp/*
+
+USER ${UID}
 
 WORKDIR /var/www/wp-content
 
