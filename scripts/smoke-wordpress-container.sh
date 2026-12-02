@@ -51,14 +51,19 @@ done
 
 rootfs_gitkeep_dir="$tmp_dir/rootfs-gitkeep"
 rootfs_files_dir="$tmp_dir/rootfs-files"
-mkdir -p "$rootfs_gitkeep_dir" "$rootfs_files_dir"
+mkdir -p "$rootfs_gitkeep_dir" "$rootfs_files_dir/.well-known"
 touch "$rootfs_gitkeep_dir/.gitkeep"
 touch "$rootfs_files_dir/.gitkeep"
 printf 'custom-rootfs\n' > "$rootfs_files_dir/smoke-custom.txt"
 printf 'hidden-rootfs\n' > "$rootfs_files_dir/.smoke-hidden"
-chmod 755 "$tmp_dir" "$rootfs_gitkeep_dir" "$rootfs_files_dir"
+printf 'well-known-rootfs\n' > "$rootfs_files_dir/.well-known/smoke.txt"
+printf 'User-agent: custom\nDisallow:\n' > "$rootfs_files_dir/robots.txt"
+printf '<?php echo "pwned";\n' > "$rootfs_files_dir/evil.php"
+chmod 755 "$tmp_dir" "$rootfs_gitkeep_dir" "$rootfs_files_dir" "$rootfs_files_dir/.well-known"
 chmod 644 "$rootfs_gitkeep_dir/.gitkeep" "$rootfs_files_dir/.gitkeep" \
-    "$rootfs_files_dir/smoke-custom.txt" "$rootfs_files_dir/.smoke-hidden"
+    "$rootfs_files_dir/smoke-custom.txt" "$rootfs_files_dir/.smoke-hidden" \
+    "$rootfs_files_dir/.well-known/smoke.txt" "$rootfs_files_dir/robots.txt" \
+    "$rootfs_files_dir/evil.php"
 
 docker run --detach \
     --name "$app_container" \
@@ -114,8 +119,7 @@ for attempt in $(seq 1 60); do
     sleep 2
 done
 
-docker exec "$app_container" sh -c 'test ! -e "/usr/src/wordpress/*" && test ! -L "/usr/src/wordpress/*" && test ! -e /usr/src/wordpress/.gitkeep && test ! -L /usr/src/wordpress/.gitkeep'
-docker exec "$secondary_app_container" sh -c 'test ! -e "/usr/src/wordpress/*" && test ! -L "/usr/src/wordpress/*" && test ! -e /usr/src/wordpress/.gitkeep && test ! -L /usr/src/wordpress/.gitkeep && test "$(readlink /usr/src/wordpress/smoke-custom.txt)" = "/data/smoke-custom.txt" && test "$(readlink /usr/src/wordpress/.smoke-hidden)" = "/data/.smoke-hidden"'
+docker exec "$app_container" sh -c 'test ! -w /usr/src/wordpress && test ! -w /usr/src/wordpress/index.php && test ! -w /usr/src/wordpress/wp-config.php && test ! -w /usr/local/bin/wp && test -w /var/www/wp-content && test ! -e "/usr/src/wordpress/*" && test ! -e /usr/src/wordpress/.gitkeep'
 
 docker exec "$app_container" wp core install \
     --path=/usr/src/wordpress \
@@ -259,6 +263,30 @@ for attempt in 1 2; do
         "http://127.0.0.1:${port}/"
     grep -Eiq '^X-FastCGI-Cache:[[:space:]]*BYPASS' "$tmp_dir/cookie-${attempt}.headers"
 done
+
+docker run --rm \
+    --network "$network" \
+    --env SECONDARY_HOST="$secondary_app_container" \
+    --entrypoint /bin/sh \
+    curlimages/curl:8.23.0 \
+    -c '
+      set -eu
+      body="$(curl --fail --silent --show-error -D /tmp/custom.h "http://${SECONDARY_HOST}:8080/smoke-custom.txt")"
+      test "$body" = "custom-rootfs"
+      grep -Eiq "^X-Content-Type-Options:[[:space:]]*nosniff" /tmp/custom.h
+
+      wk_body="$(curl --fail --silent --show-error -D /tmp/wk.h "http://${SECONDARY_HOST}:8080/.well-known/smoke.txt")"
+      test "$wk_body" = "well-known-rootfs"
+      grep -Eiq "^X-Content-Type-Options:[[:space:]]*nosniff" /tmp/wk.h
+
+      robots_body="$(curl --fail --silent --show-error -D /tmp/robots.h "http://${SECONDARY_HOST}:8080/robots.txt")"
+      printf "%s\n" "$robots_body" | grep -q "^User-agent: custom$"
+      grep -Eiq "^Cache-Control:.*no-cache" /tmp/robots.h
+
+      test "$(curl --silent --output /dev/null --write-out "%{http_code}" "http://${SECONDARY_HOST}:8080/.gitkeep")" = "403"
+      test "$(curl --silent --output /dev/null --write-out "%{http_code}" "http://${SECONDARY_HOST}:8080/.smoke-hidden")" = "403"
+      test "$(curl --silent --output /dev/null --write-out "%{http_code}" "http://${SECONDARY_HOST}:8080/evil.php")" = "404"
+    '
 
 docker run --rm \
     --network "$network" \
