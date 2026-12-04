@@ -10,7 +10,7 @@ RUN curl -sfo /tmp/wp -L https://github.com/wp-cli/wp-cli/releases/download/v${W
   && echo "$WPCLI_DOWNLOAD_SHA256 /tmp/wp" | sha256sum -c - \
   && chmod +x /tmp/wp
 
-FROM public.ecr.aws/docker/library/alpine:3.24 AS runtime
+FROM public.ecr.aws/docker/library/alpine:3.25 AS runtime
 
 LABEL org.opencontainers.image.authors="Carlos R <nidr0x@gmail.com>" \
   org.opencontainers.image.description="Slim rootless WordPress image using Alpine Linux" \
