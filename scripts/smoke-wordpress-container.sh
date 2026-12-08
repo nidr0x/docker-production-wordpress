@@ -34,7 +34,7 @@ docker run --detach \
     --env MARIADB_DATABASE=wordpress \
     --env MARIADB_USER=wordpress \
     --env MARIADB_PASSWORD=smoke-wordpress-password \
-    mariadb:11.8.9 >/dev/null
+    mariadb:11.8.10 >/dev/null
 
 for attempt in $(seq 1 90); do
     if docker exec "$db_container" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then
