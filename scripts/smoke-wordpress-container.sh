@@ -268,7 +268,7 @@ docker run --rm \
     --network "$network" \
     --env SECONDARY_HOST="$secondary_app_container" \
     --entrypoint /bin/sh \
-    curlimages/curl:8.23.0 \
+    curlimages/curl:8.24.0 \
     -c '
       set -eu
       body="$(curl --fail --silent --show-error -D /tmp/custom.h "http://${SECONDARY_HOST}:8080/smoke-custom.txt")"
@@ -292,7 +292,7 @@ docker run --rm \
     --network "$network" \
     --env APP_HOST="$app_container" \
     --entrypoint /bin/sh \
-    curlimages/curl:8.23.0 \
+    curlimages/curl:8.24.0 \
     -c 'for client_ip in 198.51.100.10 203.0.113.10; do for attempt in $(seq 1 15); do status="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --header "CF-Connecting-IP: ${client_ip}" "http://${APP_HOST}:8080/wp-login.php")"; test "$status" != 429 || exit 1; done; done; rate_limited=0; for attempt in $(seq 1 10); do status="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --header "CF-Connecting-IP: 198.51.100.10" "http://${APP_HOST}:8080/wp-login.php")"; if [ "$status" = "429" ]; then rate_limited=1; break; fi; done; test "$rate_limited" = 1'
 
 echo "Generic WordPress container smoke tests passed"
