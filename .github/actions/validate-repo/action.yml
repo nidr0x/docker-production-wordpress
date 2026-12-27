@@ -1,5 +1,5 @@
 name: Validate Repository
-description: Validate WordPress version, GitHub Actions workflows, YAML syntax, and Trivy configuration
+description: Validate WordPress version, shell scripts, Dockerfiles, GitHub Actions workflows, YAML syntax, and Trivy configuration
 
 inputs:
   actionlint-version:
@@ -8,6 +8,10 @@ inputs:
   actionlint-sha256:
     description: Expected SHA-256 checksum for the actionlint archive
     required: true
+  hadolint-image:
+    description: hadolint container image to run
+    required: false
+    default: hadolint/hadolint:v2.12.0
   trivy-version:
     description: Trivy CLI version
     required: true
@@ -15,10 +19,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Read WordPress version
-      shell: bash
-      run: scripts/read-wp-version.sh Dockerfile
-
     - name: Install actionlint
       shell: bash
       env:
@@ -33,14 +33,31 @@ runs:
         tar -xzf "/tmp/${archive}" -C /tmp actionlint
         sudo install /tmp/actionlint /usr/local/bin/actionlint
 
-    - name: Lint GitHub Actions
+    - name: Run static checks in parallel
       shell: bash
-      run: actionlint
-
-    - name: Parse workflow YAML
-      shell: bash
+      env:
+        HADOLINT_IMAGE: ${{ inputs.hadolint-image }}
       run: |
-        ruby -e 'require "yaml"; YAML.load_file(".github/workflows/ci.yml"); YAML.load_file(".github/workflows/release.yml"); YAML.load_file(".github/actions/validate-repo/action.yml")'
+        set -euo pipefail
+        scripts/read-wp-version.sh Dockerfile &
+        p_ver=$!
+        (shellcheck scripts/*.sh && shellcheck --shell=sh config/s6-overlay/services.d/*/run) &
+        p_sh=$!
+        ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }' \
+          .github/workflows/ci.yml \
+          .github/workflows/release.yml \
+          .github/actions/validate-repo/action.yml \
+          docker-compose.yml \
+          container-compose.yml \
+          .trivyignore.yaml \
+          .hadolint.yaml \
+          lefthook.yml &
+        p_yaml=$!
+        actionlint &
+        p_act=$!
+        docker run --rm -v "${PWD}:/work:ro" -w /work "${HADOLINT_IMAGE}" hadolint Dockerfile mariadb.Dockerfile &
+        p_hado=$!
+        wait "$p_ver" "$p_sh" "$p_yaml" "$p_act" "$p_hado"
 
     - name: Run Trivy config scan
       uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

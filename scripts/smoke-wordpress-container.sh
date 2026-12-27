@@ -23,31 +23,54 @@ show_logs() {
     docker logs "$secondary_app_container" 2>&1 || true
 }
 
-trap 'status=$?; if [ "$status" -ne 0 ]; then show_logs; fi; cleanup; exit "$status"' EXIT
-
-docker network create "$network" >/dev/null
-
-docker run --detach \
-    --name "$db_container" \
-    --network "$network" \
-    --env MARIADB_ROOT_PASSWORD=smoke-root-password \
-    --env MARIADB_DATABASE=wordpress \
-    --env MARIADB_USER=wordpress \
-    --env MARIADB_PASSWORD=smoke-wordpress-password \
-    mariadb:11.8.9 >/dev/null
-
-for attempt in $(seq 1 90); do
-    if docker exec "$db_container" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then
-        break
+handle_exit() {
+    local status=$?
+    if [ "$status" -ne 0 ]; then
+        show_logs
     fi
+    cleanup
+    exit "$status"
+}
 
-    if [ "$attempt" -eq 90 ]; then
-        echo "MariaDB did not become ready" >&2
-        exit 1
-    fi
+wait_for_db() {
+    local attempt
 
-    sleep 2
-done
+    for attempt in $(seq 1 240); do
+        if docker exec "$db_container" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then
+            return 0
+        fi
+
+        if [ "$attempt" -eq 240 ]; then
+            echo "MariaDB did not become ready" >&2
+            return 1
+        fi
+
+        sleep 0.5
+    done
+}
+
+wait_for_ping() {
+    local container="$1"
+    local error_message="$2"
+    local ping_out=""
+    local attempt
+
+    for attempt in $(seq 1 180); do
+        ping_out="$(docker exec "$container" sh -c 'wget -qO- http://127.0.0.1:8080/ping' 2>/dev/null || true)"
+        if [[ "$ping_out" == "pong" ]]; then
+            return 0
+        fi
+
+        if [ "$attempt" -eq 180 ]; then
+            echo "$error_message" >&2
+            return 1
+        fi
+
+        sleep 0.5
+    done
+}
+
+trap handle_exit EXIT
 
 rootfs_gitkeep_dir="$tmp_dir/rootfs-gitkeep"
 rootfs_files_dir="$tmp_dir/rootfs-files"
@@ -65,6 +88,17 @@ chmod 644 "$rootfs_gitkeep_dir/.gitkeep" "$rootfs_files_dir/.gitkeep" \
     "$rootfs_files_dir/.well-known/smoke.txt" "$rootfs_files_dir/robots.txt" \
     "$rootfs_files_dir/evil.php"
 
+docker network create "$network" >/dev/null
+
+docker run --detach \
+    --name "$db_container" \
+    --network "$network" \
+    --env MARIADB_ROOT_PASSWORD=smoke-root-password \
+    --env MARIADB_DATABASE=wordpress \
+    --env MARIADB_USER=wordpress \
+    --env MARIADB_PASSWORD=smoke-wordpress-password \
+    mariadb:11.8.9 >/dev/null
+
 docker run --detach \
     --name "$app_container" \
     --network "$network" \
@@ -80,19 +114,6 @@ docker run --detach \
     --volume "${rootfs_gitkeep_dir}:/data:ro" \
     "$image" >/dev/null
 
-for attempt in $(seq 1 60); do
-    if docker exec "$app_container" sh -c 'wget -qO- http://127.0.0.1:8080/ping' | grep -qx 'pong'; then
-        break
-    fi
-
-    if [ "$attempt" -eq 60 ]; then
-        echo "WordPress container did not expose the PHP-FPM ping endpoint" >&2
-        exit 1
-    fi
-
-    sleep 2
-done
-
 docker run --detach \
     --name "$secondary_app_container" \
     --network "$network" \
@@ -106,18 +127,13 @@ docker run --detach \
     --volume "${rootfs_files_dir}:/data:ro" \
     "$image" >/dev/null
 
-for attempt in $(seq 1 60); do
-    if docker exec "$secondary_app_container" sh -c 'wget -qO- http://127.0.0.1:8080/ping' | grep -qx 'pong'; then
-        break
-    fi
-
-    if [ "$attempt" -eq 60 ]; then
-        echo "Secondary WordPress container did not become ready" >&2
-        exit 1
-    fi
-
-    sleep 2
-done
+wait_for_db &
+db_pid=$!
+wait_for_ping "$app_container" "WordPress container did not expose the PHP-FPM ping endpoint" &
+app_pid=$!
+wait_for_ping "$secondary_app_container" "Secondary WordPress container did not become ready" &
+secondary_pid=$!
+wait "$db_pid" "$app_pid" "$secondary_pid"
 
 docker exec "$app_container" sh -c 'test ! -w /usr/src/wordpress && test ! -w /usr/src/wordpress/index.php && test ! -w /usr/src/wordpress/wp-config.php && test ! -w /usr/local/bin/wp && test -w /var/www/wp-content && test ! -e "/usr/src/wordpress/*" && test ! -e /usr/src/wordpress/.gitkeep'
 
@@ -128,7 +144,8 @@ docker exec "$app_container" wp core install \
     --admin_user=smokeadmin \
     --admin_password=smoke-admin-password \
     --admin_email=smoke@example.invalid \
-    --skip-email >/dev/null 2>&1
+    --skip-email >/dev/null 2>&1 &
+install_primary_pid=$!
 
 docker exec "$secondary_app_container" wp core install \
     --path=/usr/src/wordpress \
@@ -137,7 +154,10 @@ docker exec "$secondary_app_container" wp core install \
     --admin_user=smokeadmin \
     --admin_password=smoke-admin-password \
     --admin_email=smoke@example.invalid \
-    --skip-email >/dev/null 2>&1
+    --skip-email >/dev/null 2>&1 &
+install_secondary_pid=$!
+
+wait "$install_primary_pid" "$install_secondary_pid"
 
 secret_hash="$(docker exec "$app_container" wp eval 'echo hash("sha256", wp_salt("auth"));' --path=/usr/src/wordpress)"
 secondary_secret_hash="$(docker exec "$secondary_app_container" wp eval 'echo hash("sha256", wp_salt("auth"));' --path=/usr/src/wordpress)"
@@ -145,19 +165,7 @@ test -n "$secret_hash"
 test "$secret_hash" != "$secondary_secret_hash"
 
 docker restart "$app_container" >/dev/null
-
-for attempt in $(seq 1 60); do
-    if docker exec "$app_container" sh -c 'wget -qO- http://127.0.0.1:8080/ping' | grep -qx 'pong'; then
-        break
-    fi
-
-    if [ "$attempt" -eq 60 ]; then
-        echo "WordPress container did not recover after restart" >&2
-        exit 1
-    fi
-
-    sleep 2
-done
+wait_for_ping "$app_container" "WordPress container did not recover after restart"
 
 test "$secret_hash" = "$(docker exec "$app_container" wp eval 'echo hash("sha256", wp_salt("auth"));' --path=/usr/src/wordpress)"
 
@@ -185,7 +193,6 @@ if grep -Eq 'crond:|Permission denied|the "user" directive makes sense only|dire
     exit 1
 fi
 
-docker exec "$app_container" php-fpm -t >/dev/null 2>&1
 docker exec "$app_container" php-fpm -t >/dev/null 2>&1
 fpm_ini="$(docker exec "$app_container" php-fpm -i)"
 grep -q '^cgi\.fix_pathinfo => Off => Off$' <<<"$fpm_ini"

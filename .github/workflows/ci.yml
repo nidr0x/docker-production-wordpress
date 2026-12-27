@@ -23,10 +23,14 @@ jobs:
   validate:
     name: Validate Workflows And Config
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          filter: blob:none
 
       - name: Validate repository workflows and config
         uses: ./.github/actions/validate-repo
@@ -37,8 +41,8 @@ jobs:
 
   image:
     name: Build And Test (${{ matrix.arch }})
-    needs: validate
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -53,11 +57,46 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          filter: blob:none
+
+      - name: Detect relevant changes
+        id: changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            echo "build_image=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if ! git rev-parse --verify -q HEAD^1 >/dev/null; then
+            echo "Base parent commit unavailable; running image build."
+            echo "build_image=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          if [[ -z "${changed}" ]]; then
+            echo "build_image=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          non_doc="$(grep -Ev '^(README\.md|LICENSE|\.gitignore|.*\.md)$' <<< "${changed}" || true)"
+          if [[ -z "${non_doc}" ]]; then
+            echo "Only documentation/metadata files changed; skipping image build."
+            echo "build_image=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "build_image=true" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Set up Docker Buildx
+        if: steps.changes.outputs.build_image == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build Docker image locally
+        if: steps.changes.outputs.build_image == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -65,13 +104,11 @@ jobs:
           load: true
           platforms: ${{ matrix.platform }}
           tags: ${{ env.IMAGE_NAME }}:ci-${{ github.sha }}-${{ matrix.arch }}
-          cache-from: |
-            type=gha,scope=wordpress-ci-${{ github.event_name }}-${{ github.ref_name }}-${{ matrix.arch }}
-            type=gha,scope=wordpress-ci-push-master-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=wordpress-ci-${{ github.event_name }}-${{ github.ref_name }}-${{ matrix.arch }}
-          no-cache-filters: runtime
+          cache-from: type=gha,scope=wordpress-ci-push-master-${{ matrix.arch }}
+          cache-to: ${{ github.ref == 'refs/heads/master' && format('type=gha,mode=max,scope=wordpress-ci-push-master-{0}', matrix.arch) || '' }}
 
       - name: Verify image architecture
+        if: steps.changes.outputs.build_image == 'true'
         env:
           IMAGE_TAG: ${{ env.IMAGE_NAME }}:ci-${{ github.sha }}-${{ matrix.arch }}
           EXPECTED_PLATFORM: ${{ matrix.platform }}
@@ -80,11 +117,13 @@ jobs:
           test "$actual_platform" = "$EXPECTED_PLATFORM"
 
       - name: Run generic container smoke tests
+        if: steps.changes.outputs.build_image == 'true'
         env:
           IMAGE_TAG: ${{ env.IMAGE_NAME }}:ci-${{ github.sha }}-${{ matrix.arch }}
         run: scripts/smoke-wordpress-container.sh "$IMAGE_TAG"
 
       - name: Run Trivy image scan
+        if: steps.changes.outputs.build_image == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE_NAME }}:ci-${{ github.sha }}-${{ matrix.arch }}
