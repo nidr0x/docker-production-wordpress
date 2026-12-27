@@ -1,4 +1,4 @@
-FROM curlimages/curl:8.23.0 AS download
+FROM curlimages/curl:8.24.0 AS download
 ENTRYPOINT []
 
 ENV WPCLI_DOWNLOAD_SHA256=ce34ddd838f7351d6759068d09793f26755463b4a4610a5a5c0a97b68220d85c
