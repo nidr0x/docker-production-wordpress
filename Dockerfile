@@ -78,9 +78,9 @@ RUN set -x \
   && chmod -R a-w /usr/src/wordpress \
   && rm -rf /root/.wp-cli /tmp/*
 
-COPY --chmod=0444 config/nginx.conf /etc/nginx/nginx.conf
-COPY --chmod=0444 config/nginx_security_headers.conf /etc/nginx/security-headers.conf
-COPY --chmod=0444 config/nginx_includes/* /etc/nginx/includes/
+COPY config/nginx.conf /etc/nginx/nginx.conf
+COPY config/nginx_security_headers.conf /etc/nginx/security-headers.conf
+COPY config/nginx_includes/* /etc/nginx/includes/
 COPY config/fpm-pool.conf /etc/php85/php-fpm.d/zzz_custom_fpm_pool.conf
 COPY config/php.ini /etc/php85/conf.d/zzz_custom_php.ini
 COPY --chmod=0755 config/s6-overlay/services.d/ /etc/services.d/
