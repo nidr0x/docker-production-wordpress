@@ -58,7 +58,7 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           filter: blob:none
 
       - name: Detect relevant changes
@@ -71,7 +71,13 @@ jobs:
             exit 0
           fi
 
-          changed="$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD")"
+          if ! git rev-parse --verify -q HEAD^1 >/dev/null; then
+            echo "Base parent commit unavailable; running image build."
+            echo "build_image=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only HEAD^1 HEAD)"
           if [[ -z "${changed}" ]]; then
             echo "build_image=false" >> "${GITHUB_OUTPUT}"
             exit 0
