@@ -1,0 +1,26 @@
+pre-commit:
+  parallel: true
+  commands:
+    shellcheck:
+      glob: "*.sh"
+      run: shellcheck {staged_files}
+    shellcheck-s6:
+      glob: "config/s6-overlay/**"
+      run: shellcheck --shell=sh {staged_files}
+    hadolint:
+      glob: "*Dockerfile*"
+      run: hadolint {staged_files}
+    yaml-parse:
+      glob: "*.{yml,yaml}"
+      run: ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }' {staged_files}
+    actionlint:
+      glob: ".github/workflows/*.yml"
+      run: command -v actionlint >/dev/null 2>&1 && actionlint {staged_files} || echo "actionlint not installed; skipping"
+    wp-version:
+      glob: "Dockerfile"
+      run: scripts/read-wp-version.sh Dockerfile
+
+pre-push:
+  commands:
+    ci-local:
+      run: scripts/ci-local.sh
