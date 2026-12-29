@@ -97,6 +97,9 @@ WORKDIR /var/www/wp-content
 
 EXPOSE 8080
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["sh", "-c", "wget -qO- http://127.0.0.1:8080/ping | grep -qx pong"]
+
 STOPSIGNAL SIGQUIT
 
 ENTRYPOINT ["/init"]
