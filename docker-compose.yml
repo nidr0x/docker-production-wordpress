@@ -85,10 +85,17 @@ services:
       - vol-wp-db:/var/lib/mysql
     networks:
       - backend
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
 
   wordpress:
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     security_opt:
       - no-new-privileges:true
     cap_drop:
