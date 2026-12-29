@@ -1,4 +1,3 @@
-version: '3.7'
 name: docker-production-wordpress
 
 volumes:
@@ -26,7 +25,6 @@ services:
     ports:
       - "80:80"
       - "443:443"
-      - "8080:8080"
     command:
       - "--providers.docker=true"
       - "--providers.docker.endpoint=tcp://docker-socket-proxy:2375"
