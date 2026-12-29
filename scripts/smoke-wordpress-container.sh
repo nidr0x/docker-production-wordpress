@@ -2,8 +2,9 @@
 
 set -euo pipefail
 
-image="${1:?usage: $0 IMAGE [PORT]}"
+image="${1:?usage: $0 IMAGE [PORT] [DB_IMAGE]}"
 port="${2:-18080}"
+db_image="${3:-mariadb:11.8.9}"
 run_id="${GITHUB_RUN_ID:-local-$$}"
 network="wordpress-smoke-network-${run_id}"
 db_container="wordpress-smoke-db-${run_id}"
@@ -97,7 +98,7 @@ docker run --detach \
     --env MARIADB_DATABASE=wordpress \
     --env MARIADB_USER=wordpress \
     --env MARIADB_PASSWORD=smoke-wordpress-password \
-    mariadb:11.8.9 >/dev/null
+    "$db_image" >/dev/null
 
 docker run --detach \
     --name "$app_container" \

@@ -116,11 +116,23 @@ jobs:
           actual_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE_TAG")"
           test "$actual_platform" = "$EXPECTED_PLATFORM"
 
+      - name: Build MariaDB image locally
+        if: steps.changes.outputs.build_image == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: mariadb.Dockerfile
+          push: false
+          load: true
+          platforms: ${{ matrix.platform }}
+          tags: wordpress-mariadb:ci-${{ github.sha }}-${{ matrix.arch }}
+
       - name: Run generic container smoke tests
         if: steps.changes.outputs.build_image == 'true'
         env:
           IMAGE_TAG: ${{ env.IMAGE_NAME }}:ci-${{ github.sha }}-${{ matrix.arch }}
-        run: scripts/smoke-wordpress-container.sh "$IMAGE_TAG"
+          DB_IMAGE_TAG: wordpress-mariadb:ci-${{ github.sha }}-${{ matrix.arch }}
+        run: scripts/smoke-wordpress-container.sh "$IMAGE_TAG" 18080 "$DB_IMAGE_TAG"
 
       - name: Run Trivy image scan
         if: steps.changes.outputs.build_image == 'true'
